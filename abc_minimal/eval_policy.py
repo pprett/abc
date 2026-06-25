@@ -30,6 +30,8 @@ from abc_minimal.dit import (
 from abc_minimal.fast_inference import FastInferenceGraph, FastRTCInferenceGraph
 from abc_minimal.preprocess import normalize, parse_norm_stats, resize_pad_normalize, unnormalize
 
+from mars import PythonFrameSource, PythonStateSource, BackendHttpTransport, MoqMediaPublisher, RobotClient, CameraStream, MediaProfile, StateStream
+
 torch.set_float32_matmul_precision("high")
 
 
@@ -38,6 +40,39 @@ torch.set_float32_matmul_precision("high")
 ROOT = Path(__file__).resolve().parents[1]
 SCENE_XML = ROOT / "assets" / "put_bottles" / "put_bottle.xml"
 
+
+frame_source = PythonFrameSource(
+    width=224,
+    height=168,
+    pixel_format="rgb8",
+    clock="wall_time",
+)
+state_source = PythonStateSource()
+
+mars_robot = RobotClient(
+    robot_id="abc-robot-1",
+)
+mars_robot.add_camera(
+    CameraStream(
+        name="front",
+        source=frame_source,
+        monitoring_profile=MediaProfile(
+            width=320,
+            height=240,
+            fps=5,
+            max_bitrate_kbps=1
+        ),
+        teleop_profile=MediaProfile(
+            width=640,
+            height=480,
+            fps=30,
+            max_bitrate_kbps=1
+        ),
+    )
+)
+mars_robot.add_state(StateStream(name="qpos", source=state_source, fps=30))
+
+mars_robot.connect()  # TODO better use a context manager
 
 # XML helpers.
 
@@ -871,6 +906,7 @@ def run_eval(config: SimEvalConfig) -> dict[str, Any]:
                         inference_lead_steps=config.rtc_inference_lead_steps,
                         execute_chunk_dim=config.execute_chunk_dim,
                     )
+                
                 for chunk in range(config.num_chunks):
                     t_chunk = time.perf_counter()
                     chunk_infer_s = current_infer_s
@@ -892,6 +928,15 @@ def run_eval(config: SimEvalConfig) -> dict[str, Any]:
                             next_noise = sample_noise(rng)
                             rtc.start(next_obs, actions, next_noise)
                             rtc_started = True
+
+
+                        # === MARS logging ===
+                        now_ns = time.time_ns()
+                        log_obs = obs_fn()
+                        state_source.push_qpos(log_obs["state"], timestamp_ns=now_ns)
+                        frame_source.push_frame(log_obs["images"]["top"].transpose(1, 2, 0), timestamp_ns=now_ns)
+                        # === MARS logging ===
+
                         step_fn(action)
                         final_eval = eval_fn()
                         steps += 1
